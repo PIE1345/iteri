@@ -231,6 +231,15 @@ tr.cp-reached td{background:rgba(255,71,87,.08)}
 .tier-drop{flex:1;padding:10px;display:flex;flex-wrap:wrap;gap:8px;align-content:center}
 .photo-picker{display:flex;gap:12px;align-items:center;padding:8px 10px;border:1px dashed var(--border-color);border-radius:8px;background:var(--bg-input)}
 .photo-picker .pp-preview{display:inline-flex}
+.tier-edit-list{display:flex;flex-direction:column;gap:6px}
+.tier-edit{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-details);cursor:grab}
+.tier-edit.dragging{opacity:.4}
+.tier-edit.drop-before{box-shadow:0 -3px 0 var(--accent)}
+.tier-edit.drop-after{box-shadow:0 3px 0 var(--accent)}
+.tier-edit .grip{color:var(--text-muted)}
+.tier-swatch{min-width:52px;text-align:center;padding:4px 8px;border-radius:6px;font-size:12px;font-weight:800}
+.tier-edit .tier-name{max-width:200px;font-weight:700;cursor:text}
+.tier-edit .tier-count{margin-left:auto;white-space:nowrap}
 .delete-zone{border:2px dashed var(--danger);color:var(--danger);border-radius:10px;padding:18px;text-align:center;font-weight:700;margin-top:6px}
 .delete-zone.drag-over{background:rgba(255,71,87,.12)}
 
@@ -302,15 +311,32 @@ const CONFIG = {
   POLL_MS: 8000,   // 다른 사람이 바꾼 내용을 확인하는 주기 (8초)
 };
 
-/* ---------- 티어 정의 (이름, 코스트, 색) ---------- */
-const TIERS = [
-  { k:'S', cost:6, color:'#ff4757', fg:'#fff' },
-  { k:'A', cost:5, color:'#ffa502', fg:'#111' },
-  { k:'B', cost:4, color:'#eccc68', fg:'#111' },
-  { k:'C', cost:3, color:'#2ed573', fg:'#111' },
-  { k:'D', cost:2, color:'#1e90ff', fg:'#fff' },
-  { k:'F', cost:1, color:'#a4b0be', fg:'#111' },
-];
+/* ---------- 티어 (관리자가 추가·삭제·이름 변경·순서 변경) ----------
+   db.tiers 에 티어 이름을 높은 순서대로 저장합니다. (예: ['S','A','B',...])
+   - 코스트: 맨 아래 티어가 1, 한 칸 위로 갈 때마다 +1 (자동)
+   - 색: 위치에 따라 빨강 → 주황 → 노랑 → 초록 → 파랑 → 보라 순서로 자동 배정 */
+const DEFAULT_TIER_NAMES = ['S','A','B','C','D','F'];
+const MAX_TIERS = 20, MAX_TIER_NAME = 12;
+let TIERS = [];
+function tierColor(i, n){
+  const hue = n <= 1 ? 0 : Math.round(i * 270 / (n - 1));      // 0(빨강) ~ 270(보라)
+  const dark = hue >= 30 && hue <= 185;                          // 노랑·초록 계열은 글자를 검게
+  return { color:`hsl(${hue}, 80%, ${dark ? 58 : 56}%)`, fg: dark ? '#111' : '#fff' };
+}
+function cleanTierNames(list){
+  const out = [];
+  (Array.isArray(list) ? list : []).forEach(k => {
+    const t = String(k ?? '').trim().slice(0, MAX_TIER_NAME);
+    if(t && !out.some(x => x.toLowerCase() === t.toLowerCase()) && out.length < MAX_TIERS) out.push(t);
+  });
+  return out.length ? out : [...DEFAULT_TIER_NAMES];
+}
+function rebuildTiers(names){
+  const list = cleanTierNames(names);
+  TIERS = list.map((k, i) => ({ k, cost:list.length - i, ...tierColor(i, list.length) }));
+  return list;
+}
+rebuildTiers(DEFAULT_TIER_NAMES);
 // 예전 티어(SSS·SS·닭·나뭇가지)로 저장된 선수는 가장 가까운 티어로 옮깁니다.
 const OLD_TIER_MAP = { 'SSS':'S', 'SS':'S', '닭':'F', '나뭇가지':'F' };
 const tierInfo  = k => TIERS.find(t => t.k === k) || null;
@@ -324,7 +350,7 @@ const tierIndex = k => { const i = TIERS.findIndex(t => t.k === k); return i < 0
    선수 사진은 용량이 커서 photos 표에 따로 저장합니다.
    ===================================================================== */
 function defaultDB(){
-  return { players:[], records:[], draft:{ teamCount:8 },
+  return { tiers:[...DEFAULT_TIER_NAMES], players:[], records:[], draft:{ teamCount:8 },
            score:{ teams:[], rounds:3, scores:{}, cpOn:false, cpTarget:50, startedAt:null } };
 }
 // photoSink 를 주면 예전 데이터에 들어 있던 사진(p.image)을 꺼내 담습니다.
@@ -333,9 +359,10 @@ function normalizeDB(d, photoSink){
   const out = { ...base, ...d, draft:{...base.draft, ...(d.draft||{})}, score:{...base.score, ...(d.score||{})} };
   out.players = Array.isArray(out.players) ? out.players : [];
   out.records = Array.isArray(out.records) ? out.records : [];
+  out.tiers = rebuildTiers(out.tiers);
   delete out.photos;
   out.players.forEach(p => {
-    if(p.tier && !TIERS.some(t => t.k === p.tier)) p.tier = OLD_TIER_MAP[p.tier] || null;
+    if(p.tier && !TIERS.some(t => t.k === p.tier)){ const m = OLD_TIER_MAP[p.tier]; p.tier = m && TIERS.some(t => t.k === m) ? m : null; }
     if('image' in p){
       if(photoSink && typeof p.image === 'string' && p.image.startsWith('data:image/')) photoSink[p.id] = p.image;
       delete p.image;
@@ -792,7 +819,7 @@ $('#importFile').addEventListener('change', e => {
 // zones: [data-drop] 속성을 가진 영역. onDrop(pid, 영역의 data-drop 값)
 let dragPid = null;
 function bindDnD(root, onDrop){
-  $$('[draggable="true"]', root).forEach(el => {
+  $$('[draggable="true"][data-pid]', root).forEach(el => {
     el.addEventListener('dragstart', e => { dragPid = el.dataset.pid; el.classList.add('dragging'); e.dataTransfer.setData('text/plain', dragPid); e.dataTransfer.effectAllowed = 'move'; });
     el.addEventListener('dragend', () => { el.classList.remove('dragging'); dragPid = null; });
   });
@@ -1387,7 +1414,24 @@ function renderTiers(el){
         <div class="field" style="grid-column:span 2">프로필 사진${photoPickerHtml('npPhoto','')}</div>
         <button class="btn btn-primary" id="npAdd" style="justify-content:center"><i class="fa-solid fa-plus"></i> 추가</button>
       </div>
-      <p class="small muted" style="margin-top:10px">전적 링크를 비워두면 인게임 닉네임으로 dak.gg 전적 검색 주소가 자동으로 연결됩니다.</p></div>` : ''}
+      <p class="small muted" style="margin-top:10px">전적 링크를 비워두면 인게임 닉네임으로 dak.gg 전적 검색 주소가 자동으로 연결됩니다.</p></div>
+    <div class="card" style="margin-bottom:20px"><h3 class="section"><i class="fa-solid fa-layer-group"></i> 티어 설정</h3>
+      <p class="small muted" style="margin-bottom:12px">위에 있을수록 높은 티어입니다. 끌어서(또는 화살표로) 순서를 바꾸면 색과 코스트가 위치에 맞게 자동으로 바뀝니다. 이름 칸을 고치면 바로 저장됩니다.</p>
+      <div class="tier-edit-list" id="tierEditList">${TIERS.map(t => `
+        <div class="tier-edit" draggable="true" data-tier="${esc(t.k)}">
+          <i class="fa-solid fa-grip-vertical grip" title="끌어서 순서 변경"></i>
+          <span class="tier-swatch" style="background:${t.color};color:${t.fg}">${t.cost}코</span>
+          <input class="input tier-name" value="${esc(t.k)}" maxlength="${MAX_TIER_NAME}" aria-label="티어 이름">
+          <span class="small muted tier-count">${db.players.filter(p => p.tier === t.k).length}명</span>
+          <button class="icon-btn" data-tier-up title="위로"><i class="fa-solid fa-arrow-up"></i></button>
+          <button class="icon-btn" data-tier-down title="아래로"><i class="fa-solid fa-arrow-down"></i></button>
+          <button class="icon-btn" data-tier-del title="티어 삭제"><i class="fa-solid fa-trash"></i></button>
+        </div>`).join('')}</div>
+      <div class="toolbar" style="margin-top:12px">
+        <input class="input" id="tierNew" placeholder="새 티어 이름 (예: SS, 챌린저)" maxlength="${MAX_TIER_NAME}" style="max-width:240px">
+        <button class="btn btn-primary" id="tierAdd"><i class="fa-solid fa-plus"></i> 티어 추가</button>
+        <span class="small muted">새 티어는 맨 아래에 추가됩니다</span>
+      </div></div>` : ''}
     <div class="tier-board">
       ${TIERS.map(t => row(`${t.icon?`<i class="fa-solid ${t.icon}" style="font-size:14px"></i>`:''}${esc(t.k)}`, `${t.cost}코`, `background:${t.color};color:${t.fg}`, t.k,
           db.players.filter(p => p.tier === t.k).sort((a,b) => a.name.localeCompare(b.name,'ko')))).join('')}
@@ -1406,6 +1450,7 @@ function renderTiers(el){
     if(zone === '__delete') return confirmDialog(`"${p.name}" 선수를 삭제할까요? (우승 기록에 적힌 이름은 남습니다)`, () => deletePlayer(p), { okLabel:'삭제', danger:true });
     p.tier = zone || null; save(); rerender(); toast(`${p.name} → ${zone || '미배정'}`);
   });
+  bindTierSettings(el);
   const npPhoto = bindPhotoPicker(el, 'npPhoto', '', () => $('#npName').value.trim());
   $('#npName').addEventListener('input', () => { if(!npPhoto.value) $('#npPhoto .pp-preview').innerHTML = avatar({ name:$('#npName').value.trim() || '?' }, 56); });
   $('#npAdd').onclick = () => {
@@ -1427,6 +1472,78 @@ function renderTiers(el){
       db.players.push({ id:uid(), name:n, ingame:'', tier:TIERS[i % TIERS.length].k, link:'', present:true, team:null, bonusWins:0, bonusGames:0, createdAt:Date.now() }));
     save(); rerender(); toast('예시 선수를 넣었습니다. 연습 후 삭제하세요.');
   };
+}
+/* ---------- 티어 설정 동작 (추가 · 이름 변경 · 순서 변경 · 삭제) ---------- */
+function applyTiers(names, msg){
+  db.tiers = rebuildTiers(names);
+  save(); rerender(); if(msg) toast(msg);
+}
+function bindTierSettings(el){
+  const list = $('#tierEditList'); if(!list) return;
+  const names = () => [...db.tiers];
+  // 추가
+  const add = () => {
+    const k = $('#tierNew').value.trim();
+    if(!k) return toast('티어 이름을 입력하세요','error');
+    if(k.length > MAX_TIER_NAME) return toast(`티어 이름은 ${MAX_TIER_NAME}자까지 쓸 수 있습니다`,'error');
+    if(db.tiers.some(x => norm(x) === norm(k))) return toast('같은 이름의 티어가 이미 있습니다','error');
+    if(db.tiers.length >= MAX_TIERS) return toast(`티어는 최대 ${MAX_TIERS}개까지 만들 수 있습니다`,'error');
+    applyTiers([...db.tiers, k], `${k} 티어를 추가했습니다`);
+  };
+  $('#tierAdd').onclick = add;
+  $('#tierNew').addEventListener('keydown', e => { if(e.key === 'Enter') add(); });
+
+  $$('.tier-edit', list).forEach(row => {
+    const k = row.dataset.tier;
+    // 이름 변경: 그 티어에 있던 선수들도 새 이름으로 옮깁니다
+    const input = $('.tier-name', row);
+    const rename = () => {
+      const nk = input.value.trim();
+      if(nk === k) return;
+      if(!nk){ input.value = k; return toast('티어 이름은 비워둘 수 없습니다','error'); }
+      if(db.tiers.some(x => x !== k && norm(x) === norm(nk))){ input.value = k; return toast('같은 이름의 티어가 이미 있습니다','error'); }
+      db.players.forEach(p => { if(p.tier === k) p.tier = nk; });
+      applyTiers(db.tiers.map(x => x === k ? nk : x), `${k} → ${nk} 이름을 바꿨습니다`);
+    };
+    input.addEventListener('change', rename);
+    input.addEventListener('keydown', e => { if(e.key === 'Enter') input.blur(); });
+    // 화살표로 한 칸 이동 (휴대폰에서도 쓰기 쉽게)
+    const move = d => { const a = names(), i = a.indexOf(k), j = i + d; if(j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; applyTiers(a); };
+    $('[data-tier-up]', row).onclick = () => move(-1);
+    $('[data-tier-down]', row).onclick = () => move(1);
+    // 삭제: 그 티어의 선수는 미배정으로
+    $('[data-tier-del]', row).onclick = () => {
+      if(db.tiers.length <= 1) return toast('티어는 최소 1개 있어야 합니다','error');
+      const n = db.players.filter(p => p.tier === k).length;
+      confirmDialog(`${k} 티어를 삭제할까요?${n ? ` 이 티어의 선수 ${n}명은 미배정으로 옮겨집니다.` : ''}`, () => {
+        db.players.forEach(p => { if(p.tier === k) p.tier = null; });
+        applyTiers(db.tiers.filter(x => x !== k), `${k} 티어를 삭제했습니다`);
+      }, { okLabel:'삭제', danger:true });
+    };
+    // 끌어서 순서 변경
+    row.addEventListener('dragstart', e => {
+      if(e.target.closest('input,button')){ e.preventDefault(); return; }
+      e.dataTransfer.setData('application/x-tier', k); e.dataTransfer.effectAllowed = 'move'; row.classList.add('dragging');
+    });
+    row.addEventListener('dragend', () => row.classList.remove('dragging'));
+    row.addEventListener('dragover', e => {
+      if(!e.dataTransfer.types.includes('application/x-tier')) return;
+      e.preventDefault();
+      const r = row.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2;
+      row.classList.toggle('drop-before', !after); row.classList.toggle('drop-after', after);
+    });
+    row.addEventListener('dragleave', () => row.classList.remove('drop-before','drop-after'));
+    row.addEventListener('drop', e => {
+      const from = e.dataTransfer.getData('application/x-tier');
+      row.classList.remove('drop-before','drop-after');
+      if(!from || from === k) return;
+      e.preventDefault();
+      const r = row.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2;
+      const a = names().filter(x => x !== from);
+      a.splice(a.indexOf(k) + (after ? 1 : 0), 0, from);
+      applyTiers(a);
+    });
+  });
 }
 function deletePlayer(p){
   db.players = db.players.filter(x => x !== p);
